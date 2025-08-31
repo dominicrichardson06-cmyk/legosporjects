@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LEGO 3D Builder — Sample BrickLink Colors (No API)</title>
+  <style>
+    html, body { height:100%; margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; background:#f5f7fb; color:#0b1220; }
+    #app { display:grid; grid-template-columns: 320px 1fr; grid-template-rows: 56px 1fr; grid-template-areas:"topbar topbar" "sidebar main"; height:100%; }
+    header { grid-area: topbar; display:flex; gap:8px; align-items:center; padding:8px 12px; background:#fff; box-shadow:0 2px 12px rgba(0,0,0,.06); }
+    header .grow { flex:1; }
+    header button { padding:8px 10px; border:0; border-radius:10px; background:#0b1220; color:#fff; cursor:pointer; font-weight:600; }
+    #sidebar { grid-area: sidebar; padding:12px; overflow:auto; background:#eef2f7; border-right:1px solid #e5e7eb; }
+    .card { background:#fff; border-radius:12px; padding:10px; box-shadow:0 6px 18px rgba(0,0,0,.08); }
+    .card + .card { margin-top:12px; }
+    #parts { display:grid; gap:8px; }
+    .part { display:grid; grid-template-columns: 1fr auto; gap:8px; align-items:center; padding:8px; border:1px solid #e5e7eb; border-radius:10px; background:#f9fafb; }
+    #main { grid-area: main; position:relative; }
+    #c { width:100%; height:100%; display:block; }
+    #floating { position:absolute; left:12px; bottom:12px; display:flex; gap:8px; z-index:2; }
+    .pill { background: rgba(0,0,0,.72); color:#fff; padding:6px 10px; border-radius:999px; font-size:12px; }
+    .hint { position:absolute; left:12px; top:12px; background:rgba(0,0,0,.72); color:#fff; padding:6px 10px; border-radius:10px; font-size:12px; display:none; z-index:2; }
+    .swatches { display:grid; grid-template-columns: repeat(11, 1fr); gap:6px; }
+    .swatch { height:24px; border-radius:6px; border:1px solid #d1d5db; cursor:pointer; position:relative; }
+    .swatch:hover::after { content:attr(data-name); position:absolute; top:100%; left:0; transform:translateY(4px); background:#0b1220; color:#fff; font-size:10px; padding:2px 6px; border-radius:6px; white-space:nowrap; }
+    .note { font-size:12px; color:#6b7280; margin-top:6px; }
+  </style>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <strong>LEGO 3D Builder</strong>
+      <div class="grow"></div>
+      <button id="btnOpenInv">Open Inventory File</button>
+      <button id="btnSaveInv">Save Inventory</button>
+      <button id="btnTemplateCSV">CSV Template</button>
+      <span style="width:10px"></span>
+      <button id="btnLoadSampleColors">Load Sample BL Colors</button>
+      <span style="width:10px"></span>
+      <button id="btnValidate">Check</button>
+      <button id="btnExportBuild">Export Build</button>
+      <input id="fileInBuild" type="file" accept="application/json" style="display:none" />
+      <button id="btnImportBuild">Import Build</button>
+    </header>
+
+    <aside id="sidebar">
+      <div class="card">
+        <input id="search" type="text" placeholder="Search parts…" style="width:100%; padding:8px; border:1px solid #d1d5db; border-radius:10px" />
+        <div id="invStatus" class="note">Inventory: <b>empty</b> — open a CSV to enable placement.</div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 8px;font-size:14px;color:#6b7280;text-transform:uppercase;letter-spacing:.08em">Color</h3>
+        <div id="swatches" class="swatches"></div>
+        <div class="note">Tip: Alt/Option + click a swatch to recolor the selected piece.</div>
+        <div class="note">This sample palette is an <b>offline subset</b> using BrickLink color IDs and approximate sRGB values for rendering.</div>
+      </div>
+      <div class="card"><div id="parts"></div></div>
+      <div class="card note">
+        • Drag to orbit, right-drag to pan, wheel to zoom.<br/>• Press <b>R</b> to rotate the current piece.<br/>• Click to drop; <b>Esc</b> cancels.<br/>• <b>Q/E</b> rotate selected, <b>Delete</b> removes, arrows to nudge (Shift+↑/↓ raise/lower).<br/>• Inventory is read-only. Manage it via your CSV file.
+      </div>
+    </aside>
+
+    <main id="main">
+      <canvas id="c"></canvas>
+      <div id="floating"></div>
+      <div id="placeHint" class="hint">Placing… R to rotate, click to drop, Esc to cancel</div>
+    </main>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+    const STUD_PITCH = 8.0, PLATE_HEIGHT = 3.2, BRICK_HEIGHT = 9.6, BASE_STUDS = 32;
+    const STUD_DIAMETER = 4.8, STUD_RADIUS = STUD_DIAMETER/2, STUD_HEIGHT = 1.7;
+
+    const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('c'), antialias:true });
+    renderer.setPixelRatio(devicePixelRatio);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.physicallyCorrectLights = true;
+
+    const scene = new THREE.Scene(); scene.background = new THREE.Color(0xf5f7fb);
+    const camera = new THREE.PerspectiveCamera(45, 2, 0.1, 4000); camera.position.set(180,220,260);
+    const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true;
+
+    const hemi = new THREE.HemisphereLight(0xffffff, 0xb0b8c2, 0.9); scene.add(hemi);
+    const sun = new THREE.DirectionalLight(0xffffff, 1.1); sun.position.set(200,300,200);
+    sun.castShadow = true; sun.shadow.mapSize.set(2048,2048); scene.add(sun);
+
+    const baseplate = new THREE.Group(); scene.add(baseplate);
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(BASE_STUDS*STUD_PITCH, PLATE_HEIGHT, BASE_STUDS*STUD_PITCH),
+      new THREE.MeshStandardMaterial({ color:0x9ecae1, metalness:0.0, roughness:0.95 }));
+    plate.position.y = PLATE_HEIGHT/2; plate.receiveShadow = true; baseplate.add(plate);
+    const grid = new THREE.GridHelper(BASE_STUDS*STUD_PITCH, BASE_STUDS, 0x8893a2, 0xdee3ea); grid.rotation.x = Math.PI/2; baseplate.add(grid);
+
+    const pickPlane = new THREE.Mesh(new THREE.PlaneGeometry(4000,4000), new THREE.MeshBasicMaterial({visible:false}));
+    pickPlane.rotateX(-Math.PI/2); pickPlane.position.y = PLATE_HEIGHT; scene.add(pickPlane);
+    const modelRoot = new THREE.Group(); scene.add(modelRoot);
+
+    const CATALOG = {
+      '3001': { name: 'Brick 2 x 4', studs:[2,4], height:BRICK_HEIGHT },
+      '3003': { name: 'Brick 2 x 2', studs:[2,2], height:BRICK_HEIGHT },
+      '3020': { name: 'Plate 2 x 4', studs:[2,4], height:PLATE_HEIGHT },
+      '3023': { name: 'Plate 1 x 2', studs:[1,2], height:PLATE_HEIGHT }
+    };
+    const legoMaterial = (hex)=> new THREE.MeshPhysicalMaterial({ color:new THREE.Color(hex), roughness:0.92, metalness:0.0 });
+    const SAMPLE_BL_COLORS = [
+      { id: 1,  name: 'White',              rgb: 'FFFFFF' },
+      { id: 3,  name: 'Yellow',             rgb: 'F2CD37' },
+      { id: 5,  name: 'Red',                rgb: 'DA0000' },
+      { id: 7,  name: 'Blue',               rgb: '0055BF' },
+      { id: 11, name: 'Black',              rgb: '05131D' },
+      { id: 86, name: 'Light Bluish Gray',  rgb: 'A0A5A9' },
+      { id: 85, name: 'Dark Bluish Gray',   rgb: '6D6E5C' }
+    ].map(c => ({ ...c, hex: parseInt(c.rgb, 16), css: '#' + c.rgb }));
+
+    const swatchesEl = document.getElementById('swatches');
+    let currentColor = SAMPLE_BL_COLORS[0].hex;
+    function setSwatches(list){
+      swatchesEl.innerHTML = '';
+      list.forEach((c, idx)=>{
+        const b = document.createElement('button'); b.className = 'swatch';
+        b.title = `${c.name} — BL ${c.id}`; b.dataset.name = `${c.name} (BL ${c.id})`; b.style.background = c.css;
+        if (idx===0) b.style.outline = '2px solid #0b1220';
+        b.onclick = (e)=>{
+          if (e.altKey || e.metaKey){
+            if (selected && selected.material?.color){
+              selected.material = legoMaterial(c.hex);
+              selected.userData.color = c.hex;
+              selected.userData.bricklink_color_id = c.id;
+              syncOutline(); toast(`Recolored: ${c.name}`);
+            } else { toast('No piece selected to recolor', true); }
+            return;
+          }
+          currentColor = c.hex; [...swatchesEl.children].forEach(x=> x.style.outline='none'); b.style.outline = '2px solid #0b1220'; toast(`Color set: ${c.name}`);
+        };
+        swatchesEl.appendChild(b);
+      });
+    }
+    setSwatches(SAMPLE_BL_COLORS);
+
+    let invHandle = null; let inventory = {}; const invStatus = document.getElementById('invStatus');
+
+    async function openInventoryFile(){
+      try{
+        if ('showOpenFilePicker' in window){
+          const [handle] = await window.showOpenFilePicker({ types: [{ description:'CSV', accept:{ 'text/csv':['.csv'], 'text/plain':['.csv'] } }], multiple: false });
+          invHandle = handle; const text = await (await handle.getFile()).text();
+          const inv = parseCSVInventory(text); if (!inv) throw new Error('CSV parse failed'); inventory = inv; refreshQty(); toast('Inventory loaded');
+        } else {
+          const input = document.createElement('input'); input.type='file'; input.accept='.csv,text/csv';
+          input.onchange = async ()=>{ const f=input.files?.[0]; if (!f) return; const inv=parseCSVInventory(await f.text()); if(!inv){ toast('Invalid CSV',true); return; } inventory=inv; refreshQty(); toast('Inventory loaded'); };
+          input.click();
+        }
+      }catch(e){ if (e.name!=='AbortError'){ console.error(e); toast('Could not open file', true);} }
+    }
+    async function saveInventoryFile(){
+      try{
+        const csv = makeCSVInventory();
+        if (invHandle?.createWritable){ const w=await invHandle.createWritable(); await w.write(csv); await w.close(); toast('Inventory saved'); }
+        else if ('showSaveFilePicker' in window){
+          invHandle = await window.showSaveFilePicker({ suggestedName:'inventory.csv', types:[{ description:'CSV', accept:{'text/csv':['.csv']}}] });
+          const w=await invHandle.createWritable(); await w.write(csv); await w.close(); toast('Inventory saved');
+        } else { downloadText('inventory.csv', csv); toast('Inventory downloaded'); }
+      }catch(e){ if (e.name!=='AbortError'){ console.error(e); toast('Could not save file', true);} }
+    }
+    document.getElementById('btnOpenInv').onclick = openInventoryFile;
+    document.getElementById('btnSaveInv').onclick = saveInventoryFile;
+    document.getElementById('btnTemplateCSV').onclick = ()=>{ downloadText('inventory_template.csv', "part_id,qty\n3001,0\n3003,0\n3020,0\n3023,0\n"); toast('Template downloaded'); };
+
+    const partsEl = document.getElementById('parts'); const searchEl = document.getElementById('search');
+    function renderCatalog(filter=''){
+      const q = filter.trim().toLowerCase(); partsEl.innerHTML = '';
+      for (const [id,p] of Object.entries(CATALOG)){
+        if (q && !(p.name.toLowerCase().includes(q) || id.includes(q))) continue;
+        const row = document.createElement('div'); row.className = 'part';
+        const name = document.createElement('div'); name.textContent = `${p.name}  (#${id})`; row.appendChild(name);
+        const qty = inventory[id] ?? 0; const btn = document.createElement('button'); btn.textContent = `Place (${qty})`; btn.disabled = qty <= 0;
+        btn.onclick = ()=> startPlacing(id); row.appendChild(btn); partsEl.appendChild(row);
+      }
+    }
+    function refreshQty(){ renderCatalog(searchEl.value); updateInvStatus(); }
+    function updateInvStatus(){ const total = Object.values(inventory).reduce((a,b)=>a+(b||0),0);
+      invStatus.innerHTML = `Inventory: <b>${total ? 'loaded' : 'empty'}</b> ${total? `(${total} pcs)` : '— open a CSV'}`; }
+    searchEl.oninput = ()=> renderCatalog(searchEl.value); renderCatalog();
+
+    function makePartMesh(partId, colorHex){
+      const p = CATALOG[partId]; if (!p) return new THREE.Mesh();
+      const [studsX, studsZ] = p.studs;
+      const w = studsX * STUD_PITCH, h = p.height, d = studsZ * STUD_PITCH;
+      const radius = Math.min(0.6, Math.min(w,d)*0.06);
+      const bodyGeo = new RoundedBoxGeometry(w, h, d, 3, radius);
+      const mat = legoMaterial(colorHex ?? 0x111111);
+      const body = new THREE.Mesh(bodyGeo, mat); body.castShadow = true; body.receiveShadow = true;
+      const studs = new THREE.Group(); const studGeo = new THREE.CylinderGeometry(STUD_RADIUS, STUD_RADIUS, STUD_HEIGHT, 24);
+      const yTop = h/2 + STUD_HEIGHT/2; const startX = -((studsX-1)*STUD_PITCH)/2, startZ = -((studsZ-1)*STUD_PITCH)/2;
+      for (let ix=0; ix<studsX; ix++) for (let iz=0; iz<studsZ; iz++){
+        const s = new THREE.Mesh(studGeo, mat); s.position.set(startX + ix*STUD_PITCH, yTop, startZ + iz*STUD_PITCH);
+        s.rotation.x = Math.PI/2; s.castShadow = true; s.receiveShadow = true; studs.add(s);
+      }
+      body.add(studs); body.userData.partId = partId; body.userData.height = p.height; body.userData.color = new THREE.Color(mat.color).getHex();
+      body.geometry.computeBoundingBox(); return body;
+    }
+
+    const ray = new THREE.Raycaster(); const mouse = new THREE.Vector2();
+    let ghost = null, sourcePartId = null, quarterTurns = 0;
+    const placeHint = document.getElementById('placeHint');
+
+    function startPlacing(partId){
+      if ((inventory[partId]??0) <= 0) { toast('No inventory for this part', true); return; }
+      cancelPlacing(); sourcePartId = partId;
+      ghost = makePartMesh(partId, currentColor); ghost.material = ghost.material.clone(); ghost.material.transparent = true; ghost.material.opacity = 0.7;
+      scene.add(ghost); quarterTurns = 0; placeHint.style.display = 'block';
+    }
+    function cancelPlacing(){ if (ghost){ scene.remove(ghost); ghost = null; } sourcePartId = null; quarterTurns = 0; placeHint.style.display = 'none'; }
+
+    window.addEventListener('mousemove', (e)=>{
+      const r = renderer.domElement.getBoundingClientRect(); mouse.x = ((e.clientX - r.left) / r.width) * 2 - 1; mouse.y = -((e.clientY - r.top) / r.height) * 2 + 1;
+      if (!ghost) return; ray.setFromCamera(mouse, camera);
+      const hit = ray.intersectObject(pickPlane, false)[0]; if (!hit) return;
+      const gx = Math.round(hit.point.x / STUD_PITCH) * STUD_PITCH; const gz = Math.round(hit.point.z / STUD_PITCH) * STUD_PITCH;
+      ghost.position.set(gx, PLATE_HEIGHT + ghost.userData.height/2 + STUD_HEIGHT, gz); ghost.rotation.set(0, quarterTurns * (Math.PI/2), 0);
+    });
+
+    window.addEventListener('keydown', (e)=>{ if (e.key.toLowerCase()==='r' && ghost) quarterTurns=(quarterTurns+1)&3; if (e.key==='Escape') cancelPlacing(); });
+
+    window.addEventListener('mousedown', (e)=>{
+      if (!ghost || e.button!==0) return;
+      if (!collidesBodyOnly(ghost)){
+        const real = makePartMesh(sourcePartId, ghost.userData.color);
+        real.position.copy(ghost.position); real.rotation.copy(ghost.rotation);
+        modelRoot.add(real); pushUndo({ type:'place', snap: snapshotOf(real) });
+        inventory[sourcePartId] = Math.max(0, (inventory[sourcePartId]??0) - 1); refreshQty(); cancelPlacing(); toast('Placed');
+      } else toast('Invalid placement', true);
+    });
+
+    function bodyBoxWorld(mesh){ const bb = mesh.geometry.boundingBox || (mesh.geometry.computeBoundingBox(), mesh.geometry.boundingBox);
+      return bb.clone().applyMatrix4(mesh.matrixWorld); }
+    function collidesBodyOnly(mesh){
+      mesh.updateWorldMatrix(true,false); const a = bodyBoxWorld(mesh);
+      for (const c of modelRoot.children){ if (!c.isMesh) continue; const b = bodyBoxWorld(c); if (a.intersectsBox(b)) return true; }
+      const half = (BASE_STUDS*STUD_PITCH)/2;
+      if (a.min.x < -half || a.max.x > half || a.min.z < -half || a.max.z > half || a.min.y < 0) return true;
+      return false;
+    }
+
+    const btnValidate = document.getElementById('btnValidate'); const btnExportBuild = document.getElementById('btnExportBuild');
+    const btnImportBuild = document.getElementById('btnImportBuild'); const fileInBuild = document.getElementById('fileInBuild');
+
+    btnValidate.onclick = ()=>{
+      let errs = []; const list = modelRoot.children.filter(o=>o.isMesh);
+      for (let i=0;i<list.length;i++) for (let j=i+1;j<list.length;j++){ const a=bodyBoxWorld(list[i]); const b=bodyBoxWorld(list[j]); if (a.intersectsBox(b)) errs.push(`#${i} vs #${j}`); }
+      toast(errs.length? errs.join(' | ') : '✓ Looks viable (body clearance)', errs.length>0);
+    };
+
+    btnExportBuild.onclick = ()=>{
+      const parts = modelRoot.children.filter(o=>o.isMesh).map(o=>({
+        id:o.userData.partId, position:o.position.toArray(), rotation:[o.rotation.x,o.rotation.y,o.rotation.z], color:o.userData.color ?? (o.material?.color?.getHex?.() ?? null), bricklink_color_id:o.userData.bricklink_color_id ?? null
+      }));
+      downloadJSON('build.json', { parts }); toast('Build exported');
+    };
+
+    btnImportBuild.onclick = ()=> fileInBuild.click();
+    fileInBuild.onchange = async ()=>{
+      const f = fileInBuild.files?.[0]; if (!f) return;
+      try { loadBuild(JSON.parse(await f.text())); toast('Build loaded'); } catch { toast('Invalid JSON', true); }
+      fileInBuild.value = '';
+    };
+
+    function loadBuild(data){
+      [...modelRoot.children].forEach(c=> modelRoot.remove(c));
+      for (const p of (data?.parts || [])){
+        const m = makePartMesh(p.id, (typeof p.color === 'number') ? p.color : undefined);
+        if (Array.isArray(p.position)) m.position.fromArray(p.position);
+        if (Array.isArray(p.rotation)) m.rotation.set(...p.rotation);
+        if (typeof p.bricklink_color_id === 'number') m.userData.bricklink_color_id = p.bricklink_color_id;
+        modelRoot.add(m);
+      }
+      clearSelection();
+    }
+
+    const hud = document.getElementById('floating');
+    const toast = (text, danger=false)=>{ const el=document.createElement('div'); el.className='pill'; el.textContent=text;
+      if (danger) el.style.background='rgba(190,0,0,.8)'; hud.appendChild(el); setTimeout(()=>el.remove(),1700); };
+    const downloadJSON=(filename,obj)=>{ const blob=new Blob([JSON.stringify(obj,null,2)],{type:'application/json'});
+      const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=filename; a.click(); };
+    const downloadText=(filename,text)=>{ const blob=new Blob([text],{type:'text/plain'});
+      const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=filename; a.click(); };
+
+    function parseCSVInventory(text){
+      const lines = text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+      if (!lines.length) return null;
+      const [h0,...rows] = lines; const headers = h0.split(',').map(s=>s.trim().toLowerCase());
+      const idxId = headers.indexOf('part_id'); const idxQty = headers.indexOf('qty'); if (idxId<0 || idxQty<0) return null;
+      const inv = {}; for (const row of rows){ const cols = row.split(',').map(s=>s.trim());
+        const id = cols[idxId]; const qty = Math.max(0, parseInt(cols[idxQty]||'0',10)); if (!CATALOG[id]) continue; inv[id] = qty; }
+      return inv;
+    }
+    function makeCSVInventory(){ const ids = Object.keys(CATALOG).sort(); const out = ['part_id,qty']; for (const id of ids){ out.push(`${id},${inventory[id] ?? 0}`); } return out.join('\n') + '\n'; }
+
+    function resize(){ const w = renderer.domElement.clientWidth, h = renderer.domElement.clientHeight;
+      renderer.setSize(w, h, false); camera.aspect = w/h; camera.updateProjectionMatrix(); }
+    renderer.setAnimationLoop(()=>{ controls.update(); resize(); renderer.render(scene, camera); });
+
+    let selected = null; const outlineMat = new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true }); let outline = null;
+    function selectMesh(m){ if (selected === m) return; clearSelection(); if (!m) return;
+      selected = m; outline = new THREE.Mesh(m.geometry.clone(), outlineMat);
+      outline.position.copy(m.position); outline.rotation.copy(m.rotation); outline.scale.copy(m.scale).multiplyScalar(1.01); scene.add(outline); toast('Selected'); }
+    function clearSelection(){ selected = null; if (outline){ scene.remove(outline); outline.geometry.dispose(); outline = null; } }
+    function syncOutline(){ if (!selected || !outline) return; outline.position.copy(selected.position); outline.rotation.copy(selected.rotation); outline.scale.copy(selected.scale).multiplyScalar(1.01); }
+
+    renderer.domElement.addEventListener('mousedown', (e)=>{ if (ghost || e.button !== 0) return;
+      const rect = renderer.domElement.getBoundingClientRect(); const x=((e.clientX-rect.left)/rect.width)*2-1; const y=-((e.clientY-rect.top)/rect.height)*2+1;
+      const rc=new THREE.Raycaster(); rc.setFromCamera({x,y}, camera); const hits = rc.intersectObjects(modelRoot.children, false).filter(h=>h.object.isMesh);
+      selectMesh(hits[0]?.object || null);
+    });
+
+    const undoStack = []; const redoStack = [];
+    const pushUndo = (action)=>{ undoStack.push(action); redoStack.length = 0; };
+    const snapshotOf = (m)=>({ id:m.userData.partId, position:m.position.toArray(), rotation:[m.rotation.x,m.rotation.y,m.rotation.z], color:m.userData.color ?? (m.material?.color?.getHex?.() ?? null), bricklink_color_id:m.userData.bricklink_color_id ?? null });
+    function createFromSnap(snap){ const m=makePartMesh(snap.id, snap.color); m.position.fromArray(snap.position); m.rotation.set(...snap.rotation); if (snap.bricklink_color_id!=null) m.userData.bricklink_color_id=snap.bricklink_color_id; return m; }
+
+    function removeMesh(m){ if (!m?.isMesh) return; const snap=snapshotOf(m); modelRoot.remove(m);
+      pushUndo({ type:'delete', snap }); inventory[snap.id]=(inventory[snap.id]??0)+1; refreshQty(); clearSelection(); toast('Deleted'); }
+
+    function transformMesh(m, newSnap){ const before = snapshotOf(m);
+      m.position.fromArray(newSnap.position); m.rotation.set(...newSnap.rotation); syncOutline();
+      pushUndo({ type:'transform', before, after: newSnap, targetId: before.id, targetPos: before.position });
+    }
+
+    window.addEventListener('keydown', (e)=>{
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selected){ e.preventDefault(); removeMesh(selected); }
+      if (e.ctrlKey && (e.key.toLowerCase()==='z' || e.key.toLowerCase()==='y')){
+        e.preventDefault(); const redo = e.key.toLowerCase()==='y' || (e.shiftKey && e.key.toLowerCase()==='z');
+        if (redo){ const act=redoStack.pop(); if (!act) return; applyAction(act, true); undoStack.push(act); }
+        else { const act=undoStack.pop(); if (!act) return; revertAction(act); redoStack.push(act); }
+      }
+      if (selected && (e.key.toLowerCase()==='q' || e.key.toLowerCase()==='e')){
+        e.preventDefault(); const d=(e.key.toLowerCase()==='q'?-Math.PI/2:Math.PI/2);
+        const after=snapshotOf(selected); after.rotation[1]=(after.rotation[1]+d)%(Math.PI*2); transformMesh(selected, after);
+      }
+      if (selected && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){
+        e.preventDefault(); const s = snapshotOf(selected);
+        if (e.key==='ArrowLeft') s.position[0]-=STUD_PITCH; if (e.key==='ArrowRight') s.position[0]+=STUD_PITCH;
+        if (e.key==='ArrowDown') s.position[2]+=STUD_PITCH; if (e.key==='ArrowUp') s.position[2]-=STUD_PITCH;
+        if (e.shiftKey && (e.key==='ArrowUp' || e.key==='ArrowDown')) s.position[1]+= (e.key==='ArrowUp'? PLATE_HEIGHT : -PLATE_HEIGHT);
+        transformMesh(selected, s);
+      }
+    });
+
+    function findClosestMatch(snap){ let best=null,bestD=Infinity;
+      for (const m of modelRoot.children){ if (!m.isMesh) continue; if (m.userData.partId !== snap.id) continue;
+        const d=m.position.distanceTo(new THREE.Vector3().fromArray(snap.position)); if (d<bestD){bestD=d; best=m;} }
+      return best; }
+    function applyAction(act){
+      switch (act.type){
+        case 'place': { const m=createFromSnap(act.snap); modelRoot.add(m);
+          inventory[act.snap.id]=Math.max(0,(inventory[act.snap.id]??0)-1); refreshQty(); selectMesh(m); break; }
+        case 'delete': { const m=findClosestMatch(act.snap); if (m) modelRoot.remove(m);
+          inventory[act.snap.id]=(inventory[act.snap.id]??0)+1; refreshQty(); clearSelection(); break; }
+        case 'transform': { const m=findClosestMatch({ id: act.targetId, position: act.before.position });
+          if (m){ m.position.fromArray(act.after.position); m.rotation.set(...act.after.rotation); syncOutline(); } break; }
+      }
+    }
+    function revertAction(act){
+      switch (act.type){
+        case 'place': { const m=findClosestMatch(act.snap); if (m) modelRoot.remove(m);
+          inventory[act.snap.id]=(inventory[act.snap.id]??0)+1; refreshQty(); clearSelection(); break; }
+        case 'delete': { const m=createFromSnap(act.snap); modelRoot.add(m);
+          inventory[act.snap.id]=Math.max(0,(inventory[act.snap.id]??0)-1); refreshQty(); selectMesh(m); break; }
+        case 'transform': { const m=findClosestMatch({ id: act.targetId, position: act.after.position });
+          if (m){ m.position.fromArray(act.before.position); m.rotation.set(...act.before.rotation); syncOutline(); } break; }
+      }
+    }
+  </script>
+</body>
+</html>
