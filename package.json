@@ -1,0 +1,9 @@
+{
+  "name": "bricklink-proxy",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "oauth-1.0a": "^2.2.6"
+  }
+}

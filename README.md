@@ -1,17 +1,13 @@
-# Client (LEGO 3D Builder)
+# BrickLink Proxy (Vercel)
 
-Two entry points:
+Secure proxy for BrickLink Store API (OAuth 1.0a). Keeps your keys server-side.
 
-- `index.html` — Proxy version. Click **Use BrickLink Colors** to load the full BL palette via your Vercel proxy.
-- `sample_no_api.html` — Offline demo with a small, baked-in BL color subset (no keys needed).
+## Deploy
+1. Create a Vercel project from this folder.
+2. Add env vars: BL_CONSUMER_KEY, BL_CONSUMER_SECRET, BL_TOKEN_VALUE, BL_TOKEN_SECRET
+3. Deploy.
+4. Test: https://<your-app>.vercel.app/api/bricklink/colors
 
-## Inventory CSV
-Format:
-```
-part_id,qty
-3001,12
-3003,4
-3020,0
-3023,25
-```
-Use **Open Inventory File** / **Save Inventory** to work with your CSV (Chrome/Edge support native save-back).
+## Use from Client
+- Host `client/index.html` in the same Vercel project (place under `public/`), or
+- Change `BL_COLORS_ENDPOINT` in `index.html` to your full Vercel URL.
